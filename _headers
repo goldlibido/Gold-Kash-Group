@@ -26,3 +26,10 @@
   Cache-Control: no-cache
 /gli/m.bin
   Cache-Control: no-cache
+/hottoroddo/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Referrer-Policy: no-referrer
+/hottoroddo/sw.js
+  Cache-Control: no-cache
+/hottoroddo/m.bin
+  Cache-Control: no-cache
