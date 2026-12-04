@@ -47,3 +47,10 @@
   Cache-Control: no-cache
 /geniesbottle/m.bin
   Cache-Control: no-cache
+/coppia/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Referrer-Policy: no-referrer
+/coppia/sw.js
+  Cache-Control: no-cache
+/coppia/m.bin
+  Cache-Control: no-cache
