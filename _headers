@@ -54,3 +54,10 @@
   Cache-Control: no-cache
 /coppia/m.bin
   Cache-Control: no-cache
+/rev/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Referrer-Policy: no-referrer
+/rev/sw.js
+  Cache-Control: no-cache
+/rev/m.bin
+  Cache-Control: no-cache
