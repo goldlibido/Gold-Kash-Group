@@ -61,3 +61,10 @@
   Cache-Control: no-cache
 /rev/m.bin
   Cache-Control: no-cache
+/baders/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Referrer-Policy: no-referrer
+/baders/sw.js
+  Cache-Control: no-cache
+/baders/m.bin
+  Cache-Control: no-cache
