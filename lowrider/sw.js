@@ -58,6 +58,7 @@ async function serve(req, u) {
     if (rel === '' || rel.endsWith('/')) rel += 'index.html';
     let f = man.files[rel];
     if (!f) return new Response('not found', { status: 404 });
+    if (f.n) return serveChunked(req, f);
     let body = MEM.get(f.id);
     if (!body) {
       let r = await getFile(f.id);
@@ -82,4 +83,37 @@ async function serve(req, u) {
     }
     return new Response(body, { headers: { ...hd, 'Content-Length': String(body.byteLength) } });
   }
+}
+
+// ---------- streamed video: big films are stored as 1 MB encrypted pieces, so playback starts after the first piece or two
+const CH = new Map();
+function piece(f, i) {
+  const k = f.id + ':' + i; let p = CH.get(k);
+  if (!p) {
+    p = getFile(f.id + '-' + i).then((r) => { if (!r || !r.ok) throw new Error('missing'); return r.arrayBuffer(); }).then(dec);
+    CH.set(k, p); p.catch(() => CH.delete(k));
+    while (CH.size > 48) CH.delete(CH.keys().next().value);
+  }
+  return p;
+}
+async function serveChunked(req, f) {
+  const size = f.size, cs = f.cs, n = f.n;
+  const hd = { 'Content-Type': f.type, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'Accept-Ranges': 'bytes' };
+  const range = req.headers.get('range');
+  if (!range) {                                                     // no range asked: stream the whole file, piece by piece
+    let i = 0;
+    const body = new ReadableStream({ async pull(c) { if (i >= n) { c.close(); return; } if (i + 1 < n) piece(f, i + 1).catch(() => {}); c.enqueue(new Uint8Array(await piece(f, i++))); } });
+    return new Response(body, { headers: { ...hd, 'Content-Length': String(size) } });
+  }
+  const m = /bytes=(\d*)-(\d*)/.exec(range);
+  let start = m && m[1] ? +m[1] : 0, end = m && m[2] ? +m[2] : size - 1;
+  if (m && !m[1] && m[2]) { start = Math.max(0, size - +m[2]); end = size - 1; }
+  if (start >= size) return new Response(null, { status: 416, headers: { ...hd, 'Content-Range': `bytes */${size}` } });
+  end = Math.min(end, size - 1, (Math.floor(start / cs) + 2) * cs - 1);     // at most two pieces per answer; the player asks for the rest
+  const i0 = Math.floor(start / cs), i1 = Math.floor(end / cs);
+  for (let j = i1 + 1; j <= Math.min(n - 1, i1 + 3); j++) piece(f, j).catch(() => {});   // read ahead so playback never waits
+  const parts = await Promise.all(Array.from({ length: i1 - i0 + 1 }, (_, k) => piece(f, i0 + k)));
+  const out = new Uint8Array(end - start + 1); let o = 0;
+  parts.forEach((b, k) => { const base = (i0 + k) * cs, a = Math.max(start, base) - base, z = Math.min(end + 1, base + b.byteLength) - base; out.set(new Uint8Array(b, a, z - a), o); o += z - a; });
+  return new Response(out, { status: 206, headers: { ...hd, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(out.byteLength) } });
 }
