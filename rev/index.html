@@ -73,10 +73,8 @@
     }
     // No service worker here (some in-app browsers): decrypt the page in place. Everything except the 3D model works.
     const { key, man } = opened;
-    const get = async (p) => { const f = man.files[p];
-      const one = async (id) => { const b = await (await fetch('v/' + id + '.bin')).arrayBuffer(); return crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(b, 0, 12) }, key, new Uint8Array(b, 12)); };
-      if (f.n) return new Blob(await Promise.all(Array.from({ length: f.n }, (_, i) => one(f.id + '-' + i))), { type: f.type });   // streamed film: stored as pieces
-      return new Blob([await one(f.id)], { type: f.type }); };
+    const get = async (p) => { const f = man.files[p]; const b = await (await fetch('v/' + f.id + '.bin')).arrayBuffer();
+      return new Blob([await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(b, 0, 12) }, key, new Uint8Array(b, 12))], { type: f.type }); };
     const url = async (p) => URL.createObjectURL(await get(p));
     const content = JSON.parse(await (await get('content.json')).text());
     const walk = async (o) => { for (const k in o) { const v = o[k];
