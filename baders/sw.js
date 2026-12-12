@@ -111,7 +111,7 @@ async function serveChunked(req, f) {
   if (start >= size) return new Response(null, { status: 416, headers: { ...hd, 'Content-Range': `bytes */${size}` } });
   end = Math.min(end, size - 1, (Math.floor(start / cs) + 2) * cs - 1);     // at most two pieces per answer; the player asks for the rest
   const i0 = Math.floor(start / cs), i1 = Math.floor(end / cs);
-  for (let j = i1 + 1; j <= Math.min(n - 1, i1 + 3); j++) piece(f, j).catch(() => {});   // read ahead so playback never waits
+  for (let j = i1 + 1; j <= Math.min(n - 1, i1 + 6); j++) piece(f, j).catch(() => {});   // read ahead (about 10 s of film) so playback never waits
   const parts = await Promise.all(Array.from({ length: i1 - i0 + 1 }, (_, k) => piece(f, i0 + k)));
   const out = new Uint8Array(end - start + 1); let o = 0;
   parts.forEach((b, k) => { const base = (i0 + k) * cs, a = Math.max(start, base) - base, z = Math.min(end + 1, base + b.byteLength) - base; out.set(new Uint8Array(b, a, z - a), o); o += z - a; });
