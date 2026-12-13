@@ -76,10 +76,15 @@
       return new Blob([await one(f.id)], { type: f.type }); };
     const url = async (p) => URL.createObjectURL(await get(p));
     const content = JSON.parse(await (await get('content.json')).text());
-    const walk = async (o) => { for (const k in o) { const v = o[k];
-      if (typeof v === 'string' && man.files[v.split('?')[0]] && /\.(jpe?g|png|webp|pdf|mp4)$/i.test(v.split('?')[0])) o[k] = await url(v); else if (v && typeof v === 'object') await walk(v); } };
-    await walk(content);
-    let css = await (await get('site.css')).text();
+    if (content.hero && content.hero.video_small) { if (Math.min(innerWidth, innerHeight) < 700) content.hero.video = content.hero.video_small; else delete content.hero.video_small; }   // fetch only the film this screen plays
+    const jobs = []; const walk = (o) => { for (const k in o) { const v = o[k];
+      if (typeof v === 'string' && man.files[v.split('?')[0]] && /\.(jpe?g|png|webp|gif|svg|pdf|mp4|ttf|otf|woff2?)$/i.test(v.split('?')[0])) jobs.push(url(v).then((u) => { o[k] = u; })); else if (v && typeof v === 'object') walk(v); } };
+    walk(content); await Promise.all(jobs);
+    // every file the stylesheet or the page script names directly (fonts, intro artwork, textures) is swapped for its decrypted copy too
+    const URLS = {}, once = async (p) => (URLS[p] = URLS[p] || await url(p));
+    const refs = async (txt) => { const ps = Object.keys(man.files).filter((p) => !p.startsWith('3d/') && !/\.(js|json|html|css)$/.test(p) && txt.includes(p)).sort((a, b) => b.length - a.length);
+        const us = await Promise.all(ps.map(once)); ps.forEach((p, i) => { txt = txt.split(p).join(us[i]); }); return txt; };
+    let css = await refs(await (await get('site.css')).text());
     for (const f of ['fonts/Marcellus-Regular.ttf', 'fonts/MarcellusSC-Regular.ttf']) if (man.files[f]) css = css.split(f).join(await url(f));
     const doc = new DOMParser().parseFromString(await (await get('index.html')).text(), 'text/html');
     document.title = doc.title; document.body.className = ''; document.body.removeAttribute('style');
@@ -115,7 +120,7 @@
     };
     content.tour.blob = true;
     window.GM_CONTENT = content;
-    const sc = document.createElement('script'); sc.src = await url('site.js'); document.body.appendChild(sc);
+    const sc = document.createElement('script'); sc.src = URL.createObjectURL(new Blob([await refs(await (await get('site.js')).text())], { type: 'text/javascript' })); document.body.appendChild(sc);
   }
 
   // already unlocked on this device?
