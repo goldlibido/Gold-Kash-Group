@@ -68,9 +68,8 @@
   async function enter(raw, opened) {
     if (reg) {
       await idb('readwrite', (s) => s.put(raw, 'k'));
-      const sw = await navigator.serviceWorker.ready; if (sw.active) sw.active.postMessage({ type: 'key' });
-      location.replace(BASE + 'app/' + location.hash);
-      return;
+      const sw = await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(() => r(null), 6000))]);   // never wait forever (a browser that won't start the worker)
+      if (sw && sw.active) { sw.active.postMessage({ type: 'key' }); location.replace(BASE + 'app/' + location.hash); return; }
     }
     // No service worker here (some in-app browsers): decrypt the page in place. Everything except the 3D model works.
     const { key, man } = opened;

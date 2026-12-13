@@ -92,7 +92,7 @@ function piece(f, i) {
   if (!p) {
     p = getFile(f.id + '-' + i).then((r) => { if (!r || !r.ok) throw new Error('missing'); return r.arrayBuffer(); }).then(dec);
     CH.set(k, p); p.catch(() => CH.delete(k));
-    while (CH.size > 48) CH.delete(CH.keys().next().value);
+    while (CH.size > 24) CH.delete(CH.keys().next().value);   // keep phone memory low
   }
   return p;
 }
@@ -109,11 +109,21 @@ async function serveChunked(req, f) {
   let start = m && m[1] ? +m[1] : 0, end = m && m[2] ? +m[2] : size - 1;
   if (m && !m[1] && m[2]) { start = Math.max(0, size - +m[2]); end = size - 1; }
   if (start >= size) return new Response(null, { status: 416, headers: { ...hd, 'Content-Range': `bytes */${size}` } });
-  end = Math.min(end, size - 1, (Math.floor(start / cs) + 2) * cs - 1);     // at most two pieces per answer; the player asks for the rest
+  end = Math.min(end, size - 1);                                    // always answer exactly the bytes asked for (Safari insists on it)
   const i0 = Math.floor(start / cs), i1 = Math.floor(end / cs);
-  for (let j = i1 + 1; j <= Math.min(n - 1, i1 + 6); j++) piece(f, j).catch(() => {});   // read ahead (about 10 s of film) so playback never waits
-  const parts = await Promise.all(Array.from({ length: i1 - i0 + 1 }, (_, k) => piece(f, i0 + k)));
-  const out = new Uint8Array(end - start + 1); let o = 0;
-  parts.forEach((b, k) => { const base = (i0 + k) * cs, a = Math.max(start, base) - base, z = Math.min(end + 1, base + b.byteLength) - base; out.set(new Uint8Array(b, a, z - a), o); o += z - a; });
-  return new Response(out, { status: 206, headers: { ...hd, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(out.byteLength) } });
+  const hdr = { ...hd, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1) };
+  const slice = (b, i) => { const base = i * cs, a = Math.max(start, base) - base, z = Math.min(end + 1, base + b.byteLength) - base; return new Uint8Array(b, a, z - a); };
+  if (i1 - i0 < 2) {                                                // small asks (Safari's first probe, a seek): one answer
+    const parts = await Promise.all(Array.from({ length: i1 - i0 + 1 }, (_, k) => piece(f, i0 + k)));
+    const out = new Uint8Array(end - start + 1); let o = 0; parts.forEach((b, k) => { const s = slice(b, i0 + k); out.set(s, o); o += s.byteLength; });
+    for (let j = i1 + 1; j <= Math.min(n - 1, i1 + 4); j++) piece(f, j).catch(() => {});
+    return new Response(out, { status: 206, headers: hdr });
+  }
+  let i = i0;                                                       // big asks: stream piece by piece, so playback starts after the first piece
+  const body = new ReadableStream({
+    async pull(c) { if (i > i1) { c.close(); return; }
+      for (let j = i + 1; j <= Math.min(i1, i + 4); j++) piece(f, j).catch(() => {});   // read ahead (about 7 s of film)
+      c.enqueue(slice(await piece(f, i), i)); i++; },
+    cancel() { i = i1 + 1; } });
+  return new Response(body, { status: 206, headers: hdr });
 }
