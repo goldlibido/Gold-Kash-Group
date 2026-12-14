@@ -78,7 +78,7 @@
       return new Blob([await one(f.id)], { type: f.type }); };
     const url = async (p) => URL.createObjectURL(await get(p));
     const content = JSON.parse(await (await get('content.json')).text());
-    if (content.hero && content.hero.video_small) { if (Math.min(innerWidth, innerHeight) < 700) content.hero.video = content.hero.video_small; else delete content.hero.video_small; }   // fetch only the film this screen plays
+    { const sm = Math.min(innerWidth, innerHeight) < 700; const pick = (o) => { if (!o || typeof o !== 'object') return; if (o.video_small) { if (sm) o.video = o.video_small; else delete o.video_small; } for (const k in o) pick(o[k]); }; pick(content); }   // fetch only the film this screen plays, for every film on the page
     const jobs = []; const walk = (o) => { for (const k in o) { const v = o[k];
       if (typeof v === 'string' && man.files[v.split('?')[0]] && /\.(jpe?g|png|webp|gif|svg|pdf|mp4|ttf|otf|woff2?)$/i.test(v.split('?')[0])) jobs.push(url(v).then((u) => { o[k] = u; })); else if (v && typeof v === 'object') walk(v); } };
     walk(content); await Promise.all(jobs);
