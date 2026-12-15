@@ -68,3 +68,7 @@
   Cache-Control: no-cache
 /baders/m.bin
   Cache-Control: no-cache
+/menubuilder/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Referrer-Policy: no-referrer
+  Cache-Control: no-cache
