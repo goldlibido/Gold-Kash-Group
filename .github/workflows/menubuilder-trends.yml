@@ -1,0 +1,81 @@
+# Refreshes the Menu Builder's Trends layer from Spencer's private catalog (goldlibido/fb-catalog-data).
+# Reads that repo with a read-only token and never writes to it. When the catalog has changed, it recomputes
+# the trends, encrypts them with the Menu Builder password and commits menubuilder/live.bin; Netlify redeploys.
+# If the catalog is missing, malformed or the password secret is wrong, nothing is written: the last good version stays up
+# and this run fails, so GitHub emails the repo owner.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   FB_DATA_TOKEN  fine-grained token: only goldlibido/fb-catalog-data, Contents read-only, nothing else
+#   MB_PASSWORD    the Menu Builder password (must unlock goldkashgroup.com/menubuilder)
+name: Menu Builder trends
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Recompute even if the catalog has not changed"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: menubuilder-trends
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check secrets
+        id: check
+        env:
+          FB_DATA_TOKEN: ${{ secrets.FB_DATA_TOKEN }}
+          MB_PASSWORD: ${{ secrets.MB_PASSWORD }}
+        run: |
+          if [ -z "$FB_DATA_TOKEN" ] || [ -z "$MB_PASSWORD" ]; then
+            echo "::warning::Skipped: add the FB_DATA_TOKEN and MB_PASSWORD repository secrets (see the top of this file)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Read the catalog (read only)
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.FB_DATA_TOKEN }}
+        run: |
+          set -euo pipefail
+          SHA=$(gh api repos/goldlibido/fb-catalog-data/commits/main --jq .sha)
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/cat"
+          for f in data.json suggestions.json trends.json; do
+            gh api -H "Accept: application/vnd.github.raw+json" "repos/goldlibido/fb-catalog-data/contents/$f?ref=$SHA" > "$RUNNER_TEMP/cat/$f" 2>/dev/null || rm -f "$RUNNER_TEMP/cat/$f"
+          done
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.ready == 'true'
+        with:
+          python-version: "3.12"
+      - name: Compute and encrypt the trends
+        if: steps.check.outputs.ready == 'true'
+        env:
+          MB_PASSWORD: ${{ secrets.MB_PASSWORD }}
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: |
+          pip install --quiet cryptography
+          set +e
+          python3 -I .github/scripts/menu_trends.py "$RUNNER_TEMP/cat" menubuilder/live.bin --encrypt --salt-from menubuilder/index.html --prev-bin menubuilder/live.bin --sha "$SHA" $FORCE
+          rc=$?
+          rm -rf "$RUNNER_TEMP/cat"
+          if [ $rc -eq 4 ]; then echo "Catalog unchanged."; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "::error::Trends not updated (code $rc). The last good version stays up."; exit 1; fi
+      - name: Publish
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          if git diff --quiet -- menubuilder/live.bin && [ -z "$(git status --porcelain menubuilder/live.bin)" ]; then echo "Nothing to publish."; exit 0; fi
+          git config user.name "menubuilder-trends"
+          git config user.email "actions@users.noreply.github.com"
+          git add menubuilder/live.bin
+          git commit -m "Menu Builder trends: catalog ${SHA:0:7}"
+          git pull --rebase --quiet
+          git push
