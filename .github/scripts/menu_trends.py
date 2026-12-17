@@ -2,11 +2,11 @@
 """Menu Builder trend layer from Spencer's private catalog (goldlibido/fb-catalog-data, read only).
 
   python3 -I menu_trends.py <catalog dir> <out.json> [--prev prev.json] [--sha SHA]
-  python3 -I menu_trends.py <catalog dir> <out.bin> --encrypt (--salt-from menubuilder/index.html | --salt HEX) [--prev-bin old.bin] [--sha SHA] [--force]
+  python3 -I menu_trends.py <catalog dir> <out.bin> --encrypt (--salt-from menubuilder/index.html | --salt HEX) [--prev-bin old.bin] [--sha SHA] [--chef DIR --chef-sha SHA] [--force]
      (password from the MB_PASSWORD environment variable; never on the command line)
 
 Reads data.json (saved catalog), suggestions.json (Muse suggestions, kept separate) and trends.json
-(Muse's Trend Radar, passed through). Components are used exactly as recorded; nothing is enriched.
+(Muse's Trend Radar, passed through), plus goldlibido/chef-knowledge (--chef: the chef layer the critic and prompts use). Components are used exactly as recorded; nothing is enriched.
 Exit 0 = written; 3 = catalog missing or malformed; 4 = catalog unchanged; 5 = password/page problem.
 On 3 and 5 nothing is written, so the last good version stays up.
 """
@@ -123,10 +123,10 @@ def stage(r):
 def load_catalog():
     flags = []
     try: data = json.load(open(os.path.join(CAT, 'data.json'), encoding='utf-8'))
-    except Exception as x: return None, None, None, ['data.json missing or unreadable: %s' % x]
+    except Exception as x: return None, None, None, ['data.json missing or unreadable: %s' % x], None
     E = data.get('entries')
     if not isinstance(E, list) or not E or not all(isinstance(e, dict) and 'permalink' in e and 'n' in e for e in E):
-        return None, None, None, ['data.json has an unexpected shape (no entries with n and permalink)']
+        return None, None, None, ['data.json has an unexpected shape (no entries with n and permalink)'], None
     sugg = radar = None
     try:
         sugg = json.load(open(os.path.join(CAT, 'suggestions.json'), encoding='utf-8'))
@@ -146,6 +146,30 @@ def load_catalog():
     except FileNotFoundError: flags.append('michelin-menus.json not published; keeping the last good Michelin menus')
     except Exception as x: flags.append('michelin-menus.json unreadable (%s); keeping the last good Michelin menus' % x); mich = None
     return data, sugg, radar, flags, mich
+
+CHEF_SCHEMA_MAJOR = '1'
+def load_chef(d, sha, flags, prev):
+    """Chef knowledge (goldlibido/chef-knowledge, read only): every module listed in index.json, passed through unchanged.
+    On a missing repo, a missing or malformed module or an unexpected schema_version, keep the last good copy and flag it."""
+    last = (prev or {}).get('chef')
+    def keep(why):
+        flags.append('chef-knowledge: %s; keeping the last good copy' % why if last else 'chef-knowledge: %s; none loaded yet' % why)
+        return dict(last, stale=True, stale_reason=why) if last else None
+    if not d: return keep('not fetched (add chef-knowledge to the token)') if last else None
+    try: idx = json.load(open(os.path.join(d, 'index.json'), encoding='utf-8'))
+    except Exception as x: return keep('index.json missing or unreadable (%s)' % x)
+    if str(idx.get('schema_version', '')).split('.')[0] != CHEF_SCHEMA_MAJOR: return keep('index.json schema_version is %r, expected 1.x' % idx.get('schema_version'))
+    mods = {}
+    for m in idx.get('modules') or []:
+        f = m.get('file', '')
+        if not re.match(r'^[a-z0-9_-]+/[a-z0-9_-]+\.json$', f): continue
+        try: o = json.load(open(os.path.join(d, f), encoding='utf-8'))
+        except Exception as x: return keep('%s missing or unreadable (%s)' % (f, x))
+        if not isinstance(o, dict) or ('schema_version' in o and str(o['schema_version']).split('.')[0] != CHEF_SCHEMA_MAJOR): return keep('%s has an unexpected schema_version' % f)
+        mods[f[:-5]] = o
+    for need in ('critic/rubric', 'palate/spencer', 'umami/multipliers'):
+        if need not in mods: return keep('%s.json missing' % need)
+    return dict(repo='goldlibido/chef-knowledge', sha=sha or '', updated=idx.get('updated'), contract=idx.get('contract'), modules=mods, stale=False)
 
 def analyse(data, sugg, radar, flags, prev, mich=None):
     E = data['entries']
@@ -266,7 +290,7 @@ def analyse(data, sugg, radar, flags, prev, mich=None):
         window=dict(recent_days=RECENT_DAYS, latest_post=str(maxd), months={'%d-%02d' % ym: mtot[ym] for ym in months}),
         signals=([r for r in sig if r['family'] != 'cuisine_influence' and r['stage'] != 'steady'] + [r for r in sig if r['family'] != 'cuisine_influence' and r['stage'] == 'steady' and r['total'] >= 10])[:300],
         white_space=ws[:24], venues=ven, radar=radar_out, suggestions=S,
-        catalog=catalog, michelin=mich_out,
+        catalog=catalog, michelin=mich_out, chef=load_chef(opt('--chef'), opt('--chef-sha'), flags, prev),
         new_entries=[cite(e, True) for e in new[:30]], recent_saves=[dict(cite(e, True), first_seen=first_seen.get(key(e))) for e in recent_saves],
         catalog_index={str(e['n']): [e.get('title'), e.get('permalink')] for e in E},
         method=dict(time='Post date decoded from each Instagram shortcode (not the save date); first_seen dates record when the Menu Builder first saw each save.',
@@ -311,8 +335,10 @@ def main():
     data, sugg, radar, flags, mich = load_catalog()
     if data is None:
         print('NOT UPDATED (last good version stays):', '; '.join(flags)); return 3
-    if prev and prev.get('source', {}).get('sha') and prev['source']['sha'] == opt('--sha') and '--force' not in A:
-        print('catalog unchanged (%s); nothing to do' % opt('--sha')[:7]); return 4
+    cs = opt('--chef-sha') or ''  # no chef fetched this run: don't rebuild just for that (the last good copy stays in live.bin)
+    chef_same = (not cs) or ((prev or {}).get('chef') or {}).get('sha', '') == cs
+    if prev and prev.get('source', {}).get('sha') and prev['source']['sha'] == opt('--sha') and chef_same and '--force' not in A:
+        print('catalog and chef knowledge unchanged (%s); nothing to do' % opt('--sha')[:7]); return 4
     T = analyse(data, sugg, radar, flags, prev, mich)
     body = json.dumps(T, ensure_ascii=False, separators=(',', ':'), default=str).encode('utf-8')
     if ENC:  # live file v2: gzip inside the encryption (the page unpacks it); the catalog and Michelin menus make it large
@@ -323,6 +349,8 @@ def main():
         iv = secrets.token_bytes(12); open(OUT, 'wb').write(iv + AESGCM(key).encrypt(iv, body, None))
     else:
         open(OUT, 'wb').write(body)
+    ch = T.get('chef') or {}
+    print('chef knowledge: %s' % ('%d modules at %s%s' % (len(ch.get('modules') or {}), (ch.get('sha') or '?')[:7], ' (STALE: %s)' % ch.get('stale_reason') if ch.get('stale') else '') if ch else 'none'))
     print('trends: %d entries, %d signals, %d white-space leads, %d new since last; flags: %s' % (T['counts']['entries'], len(T['signals']), len(T['white_space']), T['counts']['new_since_last'], '; '.join(flags) or 'none'))
     return 0
 

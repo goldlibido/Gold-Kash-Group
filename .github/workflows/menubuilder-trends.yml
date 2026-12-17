@@ -1,4 +1,5 @@
-# Refreshes the Menu Builder's live layer (trends, the full saved catalog, Michelin menus) from Spencer's private catalog (goldlibido/fb-catalog-data).
+# Refreshes the Menu Builder's live layer (trends, the full saved catalog, Michelin menus) from Spencer's private catalog (goldlibido/fb-catalog-data),
+# plus the chef layer (critic rubric, palate, umami, venue signatures) from goldlibido/chef-knowledge.
 # Reads that repo with a read-only token and never writes to it. When the catalog has changed, it recomputes
 # the trends, encrypts them with the Menu Builder password and commits menubuilder/live.bin; Netlify redeploys.
 # If the catalog is missing, malformed or the password secret is wrong, nothing is written: the last good version stays up
@@ -7,6 +8,9 @@
 # Secrets (Settings > Secrets and variables > Actions):
 #   FB_DATA_TOKEN  fine-grained token: only goldlibido/fb-catalog-data, Contents read-only, nothing else
 #   MB_PASSWORD    the Menu Builder password (must unlock goldkashgroup.com/menubuilder)
+#   CHEF_KNOWLEDGE_TOKEN (optional) fine-grained token: only goldlibido/chef-knowledge, Contents read-only.
+#                  If absent, FB_DATA_TOKEN is tried (add chef-knowledge to that token's repositories instead).
+#                  If neither can read it, the chef layer already in live.bin (or baked into the page) stays.
 name: Menu Builder trends
 on:
   schedule:
@@ -58,6 +62,24 @@ jobs:
             FS="$FS\"$f\":\"$c\","
           done
           echo "FILESHAS=${FS%,}}" >> "$GITHUB_ENV"
+      - name: Read the chef knowledge (read only)
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.CHEF_KNOWLEDGE_TOKEN || secrets.FB_DATA_TOKEN }}
+        run: |
+          set +e
+          CSHA=$(gh api repos/goldlibido/chef-knowledge/commits/main --jq .sha 2>/dev/null)
+          if [ -z "$CSHA" ]; then
+            echo "::warning::chef-knowledge is not readable with the current token; the last good chef layer stays. Add goldlibido/chef-knowledge (Contents: read-only) to FB_DATA_TOKEN or set CHEF_KNOWLEDGE_TOKEN."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/chef"
+          if gh api "repos/goldlibido/chef-knowledge/tarball/$CSHA" > "$RUNNER_TEMP/chef.tgz" && tar -xzf "$RUNNER_TEMP/chef.tgz" -C "$RUNNER_TEMP/chef" --strip-components=1 --wildcards '*.json'; then
+            echo "CHEF_ARGS=--chef $RUNNER_TEMP/chef --chef-sha $CSHA" >> "$GITHUB_ENV"
+          else
+            echo "::warning::chef-knowledge download failed; the last good chef layer stays."
+          fi
+          rm -f "$RUNNER_TEMP/chef.tgz"
       - uses: actions/setup-python@v5
         if: steps.check.outputs.ready == 'true'
         with:
@@ -70,10 +92,10 @@ jobs:
         run: |
           pip install --quiet cryptography
           set +e
-          python3 -I .github/scripts/menu_trends.py "$RUNNER_TEMP/cat" menubuilder/live.bin --encrypt --salt-from menubuilder/index.html --prev-bin menubuilder/live.bin --sha "$SHA" --file-shas "$FILESHAS" $FORCE
+          python3 -I .github/scripts/menu_trends.py "$RUNNER_TEMP/cat" menubuilder/live.bin --encrypt --salt-from menubuilder/index.html --prev-bin menubuilder/live.bin --sha "$SHA" --file-shas "$FILESHAS" ${CHEF_ARGS:-} $FORCE
           rc=$?
-          rm -rf "$RUNNER_TEMP/cat"
-          if [ $rc -eq 4 ]; then echo "Catalog unchanged."; exit 0; fi
+          rm -rf "$RUNNER_TEMP/cat" "$RUNNER_TEMP/chef"
+          if [ $rc -eq 4 ]; then echo "Catalog and chef knowledge unchanged."; exit 0; fi
           if [ $rc -ne 0 ]; then echo "::error::Trends not updated (code $rc). The last good version stays up."; exit 1; fi
       - name: Publish
         if: steps.check.outputs.ready == 'true'
