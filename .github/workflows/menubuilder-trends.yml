@@ -69,7 +69,7 @@ jobs:
         run: |
           set +e
           CSHA=$(gh api repos/goldlibido/chef-knowledge/commits/main --jq .sha 2>/dev/null)
-          if [ -z "$CSHA" ]; then
+          if ! echo "$CSHA" | grep -qE '^[0-9a-f]{40}$'; then
             echo "::warning::chef-knowledge is not readable with the current token; the last good chef layer stays. Add goldlibido/chef-knowledge (Contents: read-only) to FB_DATA_TOKEN or set CHEF_KNOWLEDGE_TOKEN."
             exit 0
           fi
