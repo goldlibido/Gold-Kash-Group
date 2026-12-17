@@ -20,6 +20,7 @@ ENC = '--encrypt' in A
 RECENT_DAYS, PRIOR = 60, 10.0
 SCHEMA = 'gk-trends/1'
 RADAR_SCHEMA = '1.0'
+MICHELIN_SCHEMA = '1.0'
 
 VENUES = {
  'gli': dict(name='G-LI', cuisines={'Chinese': 1, 'Taiwanese': .8, 'Malaysian': .4, 'Fusion': .3}, kw=['peking duck', 'dim sum', 'dumpling', 'xiao long bao', 'noodle', 'wok', 'duck', 'abalone', 'chinese']),
@@ -136,9 +137,16 @@ def load_catalog():
         if radar.get('schema_version') != RADAR_SCHEMA: flags.append('trends.json schema_version is %r, expected %r: keeping the last good Trend Radar' % (radar.get('schema_version'), RADAR_SCHEMA)); radar = None
     except FileNotFoundError: flags.append('trends.json not published; keeping the last good Trend Radar')
     except Exception as x: flags.append('trends.json unreadable (%s); keeping the last good Trend Radar' % x); radar = None
-    return data, sugg, radar, flags
+    mich = None
+    try:
+        mich = json.load(open(os.path.join(CAT, 'michelin-menus.json'), encoding='utf-8'))
+        if mich.get('schema_version') != MICHELIN_SCHEMA or not isinstance(mich.get('restaurants'), list):
+            flags.append('michelin-menus.json schema_version is %r, expected %r: keeping the last good Michelin menus' % (mich.get('schema_version'), MICHELIN_SCHEMA)); mich = None
+    except FileNotFoundError: flags.append('michelin-menus.json not published; keeping the last good Michelin menus')
+    except Exception as x: flags.append('michelin-menus.json unreadable (%s); keeping the last good Michelin menus' % x); mich = None
+    return data, sugg, radar, flags, mich
 
-def analyse(data, sugg, radar, flags, prev):
+def analyse(data, sugg, radar, flags, prev, mich=None):
     E = data['entries']
     F = {id(e): features(e) for e in E}
     D = {id(e): post_date(e.get('permalink')) for e in E}
@@ -196,6 +204,11 @@ def analyse(data, sugg, radar, flags, prev):
         ws.append(dict(a=[a['family'], a['value']], b=[b['family'], b['value']], together=len(both), score=score, venues=[dict(venue=k, fit=f) for k, f in vfit[:3] if f >= 0.3],
                        evidence=[x['n'] for x in (ea[:2] + eb[:2])]))
     ws.sort(key=lambda x: -x['score'])
+    seenp, ws2 = set(), []
+    for w in ws:  # one card per pair of ideas (caviar the ingredient and caviar the component are one idea)
+        kp = tuple(sorted((grp(w['a'][1]), grp(w['b'][1]))))
+        if kp not in seenp: seenp.add(kp); ws2.append(w)
+    ws = ws2
     # per venue lanes
     ven = {}
     for k, v in VENUES.items():
@@ -231,6 +244,15 @@ def analyse(data, sugg, radar, flags, prev):
     if radar is None and prev and prev.get('radar'): radar_out = dict(prev['radar'], stale=True)
     elif radar is None: radar_out = None
     else: radar_out = {k: radar.get(k) for k in ('schema_version', 'title', 'updated', 'cadence', 'source', 'scoring', 'rising', 'cooling', 'evergreen_rituals', 'create_next')}
+    # the whole saved catalog, components exactly as recorded, with the venues each post fits
+    catalog = []
+    for e in sorted(E, key=lambda e: (first_seen.get(key(e), ''), D[id(e)] or dt.date.min), reverse=True):
+        c = cite(e, True); c.update(first_seen=first_seen.get(key(e)), posted=str(D[id(e)]) if D[id(e)] else None, course=e.get('course_type'), tags=[t for t in (e.get('tags') or [])][:12],
+                                    confidence=e.get('confidence'), fits=[k for k, v in VENUES.items() if fit([e], v) >= 0.5])
+        catalog.append(c)
+    if mich is None and prev and prev.get('michelin'): mich_out = dict(prev['michelin'], stale=True)
+    elif mich is None: mich_out = None
+    else: mich_out = {k: mich.get(k) for k in ('schema_version', 'title', 'updated', 'source_note', 'coverage', 'restaurants')}
     S = None
     if sugg:
         S = dict(title=sugg.get('title'), updated=sugg.get('updated'), separate_from=sugg.get('separate_from'), entry_count=len(sugg['entries']), cuisine_counts=sugg.get('cuisine_counts'))
@@ -240,6 +262,7 @@ def analyse(data, sugg, radar, flags, prev):
         window=dict(recent_days=RECENT_DAYS, latest_post=str(maxd), months={'%d-%02d' % ym: mtot[ym] for ym in months}),
         signals=([r for r in sig if r['family'] != 'cuisine_influence' and r['stage'] != 'steady'] + [r for r in sig if r['family'] != 'cuisine_influence' and r['stage'] == 'steady' and r['total'] >= 10])[:300],
         white_space=ws[:24], venues=ven, radar=radar_out, suggestions=S,
+        catalog=catalog, michelin=mich_out,
         new_entries=[cite(e, True) for e in new[:30]], recent_saves=[dict(cite(e, True), first_seen=first_seen.get(key(e))) for e in recent_saves],
         catalog_index={str(e['n']): [e.get('title'), e.get('permalink')] for e in E},
         method=dict(time='Post date decoded from each Instagram shortcode (not the save date); first_seen dates record when the Menu Builder first saw each save.',
@@ -274,17 +297,23 @@ def main():
         pb = opt('--prev-bin')
         if pb and os.path.exists(pb):
             try:
-                raw = open(pb, 'rb').read(); prev = json.loads(AESGCM(key).decrypt(raw[:12], raw[12:], None))
+                raw = open(pb, 'rb').read(); pt = AESGCM(key).decrypt(raw[:12], raw[12:], None)
+                if pt[:2] == b'\x1f\x8b':
+                    import gzip; pt = gzip.decompress(pt)
+                prev = json.loads(pt)
             except Exception as x: print('previous live data could not be read (%s); starting fresh' % x)
     elif opt('--prev') and os.path.exists(opt('--prev')):
         prev = json.load(open(opt('--prev')))
-    data, sugg, radar, flags = load_catalog()
+    data, sugg, radar, flags, mich = load_catalog()
     if data is None:
         print('NOT UPDATED (last good version stays):', '; '.join(flags)); return 3
     if prev and prev.get('source', {}).get('sha') and prev['source']['sha'] == opt('--sha') and '--force' not in A:
         print('catalog unchanged (%s); nothing to do' % opt('--sha')[:7]); return 4
-    T = analyse(data, sugg, radar, flags, prev)
+    T = analyse(data, sugg, radar, flags, prev, mich)
     body = json.dumps(T, ensure_ascii=False, separators=(',', ':'), default=str).encode('utf-8')
+    if ENC:  # live file v2: gzip inside the encryption (the page unpacks it); the catalog and Michelin menus make it large
+        import gzip
+        body = gzip.compress(body, 9, mtime=0)
     if ENC:
         import secrets
         iv = secrets.token_bytes(12); open(OUT, 'wb').write(iv + AESGCM(key).encrypt(iv, body, None))

@@ -1,4 +1,4 @@
-# Refreshes the Menu Builder's Trends layer from Spencer's private catalog (goldlibido/fb-catalog-data).
+# Refreshes the Menu Builder's live layer (trends, the full saved catalog, Michelin menus) from Spencer's private catalog (goldlibido/fb-catalog-data).
 # Reads that repo with a read-only token and never writes to it. When the catalog has changed, it recomputes
 # the trends, encrypts them with the Menu Builder password and commits menubuilder/live.bin; Netlify redeploys.
 # If the catalog is missing, malformed or the password secret is wrong, nothing is written: the last good version stays up
@@ -10,7 +10,7 @@
 name: Menu Builder trends
 on:
   schedule:
-    - cron: "17 */3 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -49,7 +49,7 @@ jobs:
           SHA=$(gh api repos/goldlibido/fb-catalog-data/commits/main --jq .sha)
           echo "SHA=$SHA" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/cat"
-          for f in data.json suggestions.json trends.json; do
+          for f in data.json suggestions.json trends.json michelin-menus.json; do
             gh api -H "Accept: application/vnd.github.raw+json" "repos/goldlibido/fb-catalog-data/contents/$f?ref=$SHA" > "$RUNNER_TEMP/cat/$f" 2>/dev/null || rm -f "$RUNNER_TEMP/cat/$f"
           done
       - uses: actions/setup-python@v5
