@@ -18,6 +18,7 @@ def opt(k, d=None):
 CAT, OUT = A[0], A[1]
 ENC = '--encrypt' in A
 RECENT_DAYS, PRIOR = 60, 10.0
+FILESHA = json.loads(opt('--file-shas', '{}'))
 SCHEMA = 'gk-trends/1'
 RADAR_SCHEMA = '1.0'
 MICHELIN_SCHEMA = '1.0'
@@ -246,7 +247,7 @@ def analyse(data, sugg, radar, flags, prev, mich=None):
     else: radar_out = {k: radar.get(k) for k in ('schema_version', 'title', 'updated', 'cadence', 'source', 'scoring', 'rising', 'cooling', 'evergreen_rituals', 'create_next')}
     # the whole saved catalog, components exactly as recorded, with the venues each post fits
     catalog = []
-    for e in sorted(E, key=lambda e: (first_seen.get(key(e), ''), D[id(e)] or dt.date.min), reverse=True):
+    for e in sorted(E, key=lambda e: e.get('n') or 0, reverse=True):  # newest save first (entry number)
         c = cite(e, True); c.update(first_seen=first_seen.get(key(e)), posted=str(D[id(e)]) if D[id(e)] else None, course=e.get('course_type'), tags=[t for t in (e.get('tags') or [])][:12],
                                     confidence=e.get('confidence'), fits=[k for k, v in VENUES.items() if fit([e], v) >= 0.5])
         catalog.append(c)
@@ -255,9 +256,12 @@ def analyse(data, sugg, radar, flags, prev, mich=None):
     else: mich_out = {k: mich.get(k) for k in ('schema_version', 'title', 'updated', 'source_note', 'coverage', 'restaurants')}
     S = None
     if sugg:
-        S = dict(title=sugg.get('title'), updated=sugg.get('updated'), separate_from=sugg.get('separate_from'), entry_count=len(sugg['entries']), cuisine_counts=sugg.get('cuisine_counts'))
+        S = dict(title=sugg.get('title'), updated=sugg.get('updated'), separate_from=sugg.get('separate_from'), entry_count=len(sugg['entries']), cuisine_counts=sugg.get('cuisine_counts'),
+                 entries=[dict(id=e.get('suggestion_id'), status=e.get('status'), discovered=e.get('discovered'), title=e.get('title'), permalink=e.get('permalink'), cuisine=e.get('primary_cuisine'), location=e.get('location'),
+                               score=e.get('score'), confidence=e.get('confidence'), why=e.get('why_it_fits'), dishes=[dict(name=d.get('name'), components=d.get('components') or []) for d in e.get('dishes_drinks') or []],
+                               fits=[k for k, v in VENUES.items() if fit([e], v) >= 0.5]) for e in sugg['entries'] if isinstance(e, dict)])
     sig.sort(key=lambda r: (-r['lead'], -r['p_rising']))
-    return dict(schema=SCHEMA, generated=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), source=dict(repo='goldlibido/fb-catalog-data', sha=opt('--sha', ''), catalog_updated=data.get('updated')),
+    return dict(schema=SCHEMA, generated=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), source=dict(repo='goldlibido/fb-catalog-data', sha=opt('--sha', ''), catalog_updated=data.get('updated'), files=FILESHA),
         flags=flags, counts=dict(entries=N, dishes=sum(len(e.get('dishes_drinks') or []) for e in E), dated=len(ds), recent=nr, earlier=ne, new_since_last=len(new)),
         window=dict(recent_days=RECENT_DAYS, latest_post=str(maxd), months={'%d-%02d' % ym: mtot[ym] for ym in months}),
         signals=([r for r in sig if r['family'] != 'cuisine_influence' and r['stage'] != 'steady'] + [r for r in sig if r['family'] != 'cuisine_influence' and r['stage'] == 'steady' and r['total'] >= 10])[:300],

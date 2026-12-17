@@ -52,6 +52,12 @@ jobs:
           for f in data.json suggestions.json trends.json michelin-menus.json; do
             gh api -H "Accept: application/vnd.github.raw+json" "repos/goldlibido/fb-catalog-data/contents/$f?ref=$SHA" > "$RUNNER_TEMP/cat/$f" 2>/dev/null || rm -f "$RUNNER_TEMP/cat/$f"
           done
+          FS="{"
+          for f in data.json suggestions.json trends.json michelin-menus.json; do
+            c=$(gh api "repos/goldlibido/fb-catalog-data/commits?path=$f&sha=$SHA&per_page=1" --jq '.[0].sha[0:7]' 2>/dev/null || echo "")
+            FS="$FS\"$f\":\"$c\","
+          done
+          echo "FILESHAS=${FS%,}}" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         if: steps.check.outputs.ready == 'true'
         with:
@@ -64,7 +70,7 @@ jobs:
         run: |
           pip install --quiet cryptography
           set +e
-          python3 -I .github/scripts/menu_trends.py "$RUNNER_TEMP/cat" menubuilder/live.bin --encrypt --salt-from menubuilder/index.html --prev-bin menubuilder/live.bin --sha "$SHA" $FORCE
+          python3 -I .github/scripts/menu_trends.py "$RUNNER_TEMP/cat" menubuilder/live.bin --encrypt --salt-from menubuilder/index.html --prev-bin menubuilder/live.bin --sha "$SHA" --file-shas "$FILESHAS" $FORCE
           rc=$?
           rm -rf "$RUNNER_TEMP/cat"
           if [ $rc -eq 4 ]; then echo "Catalog unchanged."; exit 0; fi
